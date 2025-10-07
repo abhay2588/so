@@ -1,0 +1,113 @@
+#!/bin/bash
+echo "[*] Updating Termux packages..."
+pkg update -y && pkg upgrade -y
+
+echo "[*] Installing dependencies..."
+pkg install nodejs ffmpeg git wget -y
+
+echo "[*] Creating IPTV project folder..."
+mkdir -p ~/iptv-local && cd ~/iptv-local
+
+echo "[*] Initializing Node.js project..."
+npm init -y
+
+echo "[*] Installing Node.js packages..."
+npm install express axios m3u8-parser cors
+
+echo "[*] Creating server.js..."
+cat > server.js << 'EOF'
+const express = require('express');
+const axios = require('axios');
+const m3u8Parser = require('m3u8-parser');
+const cors = require('cors');
+const app = express();
+const PORT = 8080;
+
+app.use(cors());
+app.use(express.static('public'));
+
+app.get('/playlist', async (req, res) => {
+    const url = req.query.url;
+    if(!url) return res.status(400).send('Provide ?url=<m3u_link_or_xtream>');
+
+    try {
+        const response = await axios.get(url);
+        const data = response.data;
+
+        const lines = data.split('\n');
+        const channels = [];
+        let name = '';
+        lines.forEach(line => {
+            if(line.startsWith('#EXTINF')){
+                const match = line.match(/#EXTINF:-?\\d+,(.*)/);
+                if(match) name = match[1].trim();
+            } else if(line && !line.startsWith('#')){
+                channels.push({name: name, url: line.trim()});
+                name = '';
+            }
+        });
+
+        res.json(channels);
+    } catch(e){
+        res.status(500).send('Error fetching playlist');
+    }
+});
+
+app.listen(PORT, () => console.log(`IPTV player running: http://localhost:${PORT}`));
+EOF
+
+echo "[*] Creating web interface..."
+mkdir -p public
+cat > public/index.html << 'EOF'
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Local IPTV Player</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+</head>
+<body>
+    <h1>Local IPTV Player</h1>
+    <input type="text" id="url" placeholder="Paste M3U or Xtream URL">
+    <button onclick="loadPlaylist()">Load</button>
+    <hr>
+    <div id="channels"></div>
+    <video id="video" width="480" height="270" controls></video>
+
+    <script>
+        async function loadPlaylist(){
+            const url = document.getElementById('url').value;
+            if(!url) return alert("Paste playlist URL");
+
+            const res = await fetch(`http://localhost:8080/playlist?url=${encodeURIComponent(url)}`);
+            const channels = await res.json();
+
+            const container = document.getElementById('channels');
+            container.innerHTML = '';
+
+            channels.forEach(ch => {
+                const btn = document.createElement('button');
+                btn.innerText = ch.name;
+                btn.onclick = () => playChannel(ch.url);
+                container.appendChild(btn);
+            });
+        }
+
+        function playChannel(url){
+            const video = document.getElementById('video');
+            if(Hls.isSupported()){
+                const hls = new Hls();
+                hls.loadSource(url);
+                hls.attachMedia(video);
+                hls.on(Hls.Events.MANIFEST_PARSED,function(){ video.play(); });
+            } else if(video.canPlayType('application/vnd.apple.mpegurl')){
+                video.src = url;
+                video.addEventListener('loadedmetadata', function(){ video.play(); });
+            }
+        }
+    </script>
+</body>
+</html>
+EOF
+
+echo "[*] Setup complete!"
+echo "Run 'node ~/iptv-local/server.js' to start your IPTV player."
